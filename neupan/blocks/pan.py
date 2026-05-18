@@ -67,11 +67,14 @@ class PAN(torch.nn.Module):
 
         self.iter_num = iter_num
         self.iter_threshold = iter_threshold
+        self.no_obs = (nrmp_max_num == 0 or dune_max_num == 0)
+        self.nrmp_max_num = 0 if self.no_obs else nrmp_max_num
+        self.dune_max_num = dune_max_num
         self.nrmp_layer = NRMP(
             receding,
             step_time,
             robot,
-            nrmp_max_num,
+            self.nrmp_max_num,
             eta=adjust_kwargs.get("eta", 10.0),
             d_max=adjust_kwargs.get("d_max", 1.0),
             d_min=adjust_kwargs.get("d_min", 0.1),
@@ -80,11 +83,14 @@ class PAN(torch.nn.Module):
             ro_obs=adjust_kwargs.get("ro_obs", 400),
             bk=adjust_kwargs.get("bk", 0.1),
             solver=adjust_kwargs.get("solver", "ECOS"),
+            fast_fallback=adjust_kwargs.get("fast_fallback", True),
+            fast_fallback_solver=adjust_kwargs.get("fast_fallback_solver", "ECOS"),
+            fast_eps_abs=adjust_kwargs.get("fast_eps_abs", 1e-4),
+            fast_eps_rel=adjust_kwargs.get("fast_eps_rel", 1e-4),
+            fast_max_iter=adjust_kwargs.get("fast_max_iter", 4000),
+            fast_polish=adjust_kwargs.get("fast_polish", True),
+            fast_verbose=adjust_kwargs.get("fast_verbose", False),
         )
-
-        self.no_obs = (nrmp_max_num == 0 or dune_max_num == 0)
-        self.nrmp_max_num = nrmp_max_num
-        self.dune_max_num = dune_max_num
 
         if not self.no_obs:
             self.dune_layer = DUNE(

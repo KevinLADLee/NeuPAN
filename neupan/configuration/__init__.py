@@ -51,6 +51,12 @@ def value_to_tensor(value, requires_grad=False):
     if value is None:
         return None
 
+    if isinstance(value, torch.Tensor):
+        output_tensor = value.detach().clone().type(tensor_dtype).to(device)
+        if requires_grad:
+            output_tensor.requires_grad_()
+        return output_tensor
+
     return torch.tensor(value, dtype=tensor_dtype, requires_grad=requires_grad).to(device)
 
 def to_device(tensor):

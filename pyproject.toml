@@ -21,6 +21,7 @@ dependencies = [
     'pyyaml',
     "torch>=2.1.0",
     "ecos",
+    "osqp",
 ]
 
 [project.optional-dependencies]
@@ -29,6 +30,5 @@ all = ['ir-sim>=2.4.0']
 
 [tool.setuptools]
 py-modules = ['neupan']
-
 
 

@@ -28,6 +28,7 @@ from neupan.configuration import to_device, value_to_tensor, np_to_tensor, tenso
 from cvxpylayers.torch import CvxpyLayer
 from neupan.util import time_it
 from typing import Optional, List
+from neupan.blocks.fast_nrmp import FastNRMP
 
 
 class NRMP(torch.nn.Module):
@@ -110,6 +111,30 @@ class NRMP(torch.nn.Module):
 
         self.obstacle_points = None
         self.solver = kwargs.get("solver", "ECOS") 
+        self.fast_solver_enabled = str(self.solver).upper() in {
+            "OSQP_FAST",
+            "FAST_OSQP",
+            "FASTNRMP",
+        }
+        self.fast_fallback = kwargs.get("fast_fallback", True)
+        self.fast_fallback_solver = kwargs.get("fast_fallback_solver", "ECOS")
+        self.fast_nrmp = (
+            FastNRMP(
+                receding,
+                nrmp_max_num,
+                self.no_obs,
+                robot,
+                ro_obs,
+                bk,
+                eps_abs=kwargs.get("fast_eps_abs", 1e-4),
+                eps_rel=kwargs.get("fast_eps_rel", 1e-4),
+                max_iter=kwargs.get("fast_max_iter", 4000),
+                polish=kwargs.get("fast_polish", True),
+                verbose=kwargs.get("fast_verbose", False),
+            )
+            if self.fast_solver_enabled
+            else None
+        )
 
     @time_it("- nrmp forward")
     def forward(
@@ -141,11 +166,77 @@ class NRMP(torch.nn.Module):
             nom_s, nom_u, ref_s, ref_us, mu_list, lam_list, point_list
         )
 
-        solutions = self.nrmp_layer(*parameter_values, solver_args={"solve_method": self.solver}) # see cvxpylayers and cvxpy for more details
+        if self.fast_solver_enabled:
+            try:
+                opt_solution_state, opt_solution_vel, nom_d = self.fast_forward(
+                    parameter_values
+                )
+                return opt_solution_state, opt_solution_vel, nom_d
+            except Exception as exc:
+                if not self.fast_fallback:
+                    raise
+                print(f"FastNRMP failed ({exc}); falling back to cvxpylayers")
+
+        solve_method = self.fast_fallback_solver if self.fast_solver_enabled else self.solver
+        solutions = self.nrmp_layer(*parameter_values, solver_args={"solve_method": solve_method}) # see cvxpylayers and cvxpy for more details
         opt_solution_state = solutions[0].type(tensor_dtype)
         opt_solution_vel = solutions[1].type(tensor_dtype)
 
         nom_d = None if self.no_obs else solutions[2].type(tensor_dtype)
+
+        return opt_solution_state, opt_solution_vel, nom_d
+
+    def fast_forward(self, parameter_values):
+        """
+        Solve the NRMP problem through the non-differentiable FastNRMP QP path.
+        """
+
+        T = self.T
+        state_values = parameter_values[: 3 + 3 * T]
+        coefficient_values = (
+            []
+            if self.no_obs
+            else parameter_values[3 + 3 * T : 3 + 3 * T + 2 * T]
+        )
+        adjust_values = parameter_values[3 + 3 * T + len(coefficient_values) :]
+
+        nom_s, gamma_a, gamma_b = state_values[:3]
+        A_list = state_values[3 : 3 + T]
+        B_list = state_values[3 + T : 3 + 2 * T]
+        C_list = state_values[3 + 2 * T : 3 + 3 * T]
+
+        fa_list = coefficient_values[:T] if not self.no_obs else None
+        fb_list = coefficient_values[T : 2 * T] if not self.no_obs else None
+
+        if self.no_obs:
+            q_s, p_u = adjust_values
+            eta, d_max, d_min = None, None, None
+        else:
+            q_s, p_u, eta, d_max, d_min = adjust_values
+
+        result = self.fast_nrmp.solve(
+            nom_s=nom_s,
+            gamma_a=gamma_a,
+            gamma_b=gamma_b,
+            A_list=A_list,
+            B_list=B_list,
+            C_list=C_list,
+            fa_list=fa_list,
+            fb_list=fb_list,
+            q_s=q_s,
+            p_u=p_u,
+            eta=eta,
+            d_min=d_min,
+            d_max=d_max,
+        )
+
+        opt_solution_state = to_device(torch.tensor(result.state, dtype=tensor_dtype))
+        opt_solution_vel = to_device(torch.tensor(result.control, dtype=tensor_dtype))
+        nom_d = (
+            None
+            if result.distance is None
+            else to_device(torch.tensor(result.distance, dtype=tensor_dtype))
+        )
 
         return opt_solution_state, opt_solution_vel, nom_d
 
@@ -191,6 +282,10 @@ class NRMP(torch.nn.Module):
             if isinstance(q_s_value, (list, np.ndarray)):
                 value = q_s_value[0]
                 print(f"q_s should be a scalar when initialized as scalar, got list/array with {len(q_s_value)} elements. Using the first element: {value}")
+            elif isinstance(q_s_value, torch.Tensor):
+                value = q_s_value.detach().cpu().reshape(-1)[0].item()
+            else:
+                value = q_s_value
 
             self.q_s = value_to_tensor(value, True)
 
